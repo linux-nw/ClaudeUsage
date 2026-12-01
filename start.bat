@@ -14,7 +14,7 @@ python -c "import pystray, PIL" >nul 2>&1
 if %errorlevel% neq 0 (
     echo Installiere Abhaengigkeiten...
     pip install pystray Pillow
-    if %errorlevel% neq 0 (
+    if errorlevel 1 (
         echo FEHLER: Installation fehlgeschlagen!
         pause & exit /b 1
     )
