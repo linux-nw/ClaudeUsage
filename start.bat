@@ -10,19 +10,20 @@ if %errorlevel% neq 0 (
 )
 
 :: Install dependencies if needed
-python -c "import pystray, PIL, playwright" >nul 2>&1
+python -c "import pystray, PIL" >nul 2>&1
 if %errorlevel% neq 0 (
     echo Installiere Abhaengigkeiten...
-    pip install --quiet --no-index --find-links "wheels" pystray Pillow playwright >nul 2>&1
-    python -c "import pystray, PIL, playwright" >nul 2>&1
+    pip install pystray Pillow
     if %errorlevel% neq 0 (
-        echo Lokale Wheels nicht kompatibel, installiere von PyPI...
-        pip install pystray Pillow playwright
-        if %errorlevel% neq 0 (
-            echo FEHLER: Installation fehlgeschlagen!
-            pause & exit /b 1
-        )
+        echo FEHLER: Installation fehlgeschlagen!
+        pause & exit /b 1
     )
+)
+
+:: Register the Claude Code status line once (does nothing if a foreign one exists)
+if not exist "%USERPROFILE%\.claude_tray_usage.json" (
+    echo Richte die Claude-Code-Statusline ein...
+    python "%~dp0install_statusline.py"
 )
 
 :: Stop all old instances
@@ -51,7 +52,8 @@ echo  Das Icon erscheint im SYSTEM-TRAY (rechts
 echo  unten in der Taskleiste). Falls nicht sichtbar:
 echo  Klicke auf den Pfeil  ^   neben der Uhr.
 echo.
-echo  Ein Popup bestaetigt den Start.
+echo  Die Werte erscheinen, sobald Claude Code
+echo  einmal geantwortet hat.
 echo ================================================
 echo.
 timeout /t 8 /nobreak >nul
