@@ -3,10 +3,13 @@
 
 Shows the session limit (5h) and the reset countdown as tray icons.
 
-Data source: the official Claude Code status line. Claude Code hands
-rate_limits.five_hour / seven_day to a local script (claude_statusline.py),
-which writes them to ~/.claude_tray_usage.json. This app only reads that
-local file. It never talks to claude.ai or api.anthropic.com.
+Data sources, both end up in ~/.claude_tray_usage.json:
+1. The usage endpoint behind Claude Code's /usage, asked with the login token
+   Claude Code keeps in ~/.claude/.credentials.json. This also sees usage
+   from claude.ai and the apps.
+2. The official Claude Code status line (claude_statusline.py), which writes
+   rate_limits.five_hour / seven_day whenever Claude Code answers. This is
+   the fallback while the token is expired or the endpoint fails.
 """
 
 import json
@@ -14,9 +17,13 @@ import os
 import subprocess
 import sys
 import threading
+import time
 import traceback
+import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
+
+from claude_statusline import save_usage
 
 _CRASH_PATH = str(Path.home() / ".claude_tray_crash.txt")
 
@@ -44,6 +51,8 @@ except ImportError as _e:
 
 SETTINGS_PATH = str(Path.home() / ".claude_tray_settings.json")
 USAGE_FILE    = str(Path.home() / ".claude_tray_usage.json")
+CREDENTIALS   = Path.home() / ".claude" / ".credentials.json"
+USAGE_API     = "https://api.anthropic.com/api/oauth/usage"
 DEBUG_PATH    = str(Path.home() / ".claude_tray_debug.txt")
 USAGE_URL     = "https://claude.ai/settings/usage"
 APP_NAME      = "Claude Usage"
@@ -64,7 +73,7 @@ def _tray_icon_size() -> int:
     return 32
 
 ICON_SIZE = _tray_icon_size()
-REFRESH_SEC   = 15   # only reads a local file, so this is cheap
+REFRESH_SEC   = 120  # usage moves slowly; keeps the endpoint calls rare
 
 DEFAULTS = {
     "weekly_pct":  None,
@@ -142,7 +151,37 @@ def save_settings(s):
 
 
 # ---------------------------------------------------------------------------
-# Data source: local file written by claude_statusline.py
+# Data sources: usage endpoint and the local file written by claude_statusline.py
+
+def fetch_api_usage() -> dict:
+    """Asks the usage endpoint. Returns the usage file format, raises on failure."""
+    try:
+        with open(CREDENTIALS, encoding="utf-8") as f:
+            oauth = json.load(f)["claudeAiOauth"]
+    except (OSError, ValueError, KeyError):
+        raise RuntimeError("kein Claude-Code-Login gefunden")
+    # Refreshing the token here would rotate Claude Code's refresh token and log
+    # Claude Code out, so an expired token simply waits for the next Claude Code start.
+    if oauth.get("expiresAt", 0) / 1000 <= time.time():
+        raise RuntimeError("Token abgelaufen, Claude Code einmal starten")
+
+    req = urllib.request.Request(USAGE_API, headers={
+        "Authorization":  f"Bearer {oauth['accessToken']}",
+        "anthropic-beta": "oauth-2025-04-20",
+        "User-Agent":     "claude-usage-tray",
+    })
+    with urllib.request.urlopen(req, timeout=15) as r:
+        raw = json.load(r)
+    five = raw.get("five_hour") or {}
+    week = raw.get("seven_day") or {}
+    return {
+        "session_pct":      five.get("utilization"),
+        "session_reset_at": five.get("resets_at"),
+        "weekly_pct":       week.get("utilization"),
+        "weekly_reset_at":  week.get("resets_at"),
+        "updated_at":       datetime.now(timezone.utc).isoformat(timespec="seconds"),
+    }
+
 
 def _window_value(pct, reset_iso):
     """Returns (pct, reset_iso). After a reset the window is empty (0 %)."""
@@ -578,8 +617,16 @@ class ClaudeUsageTray:
         self.icon_reset = None
         self._stop      = threading.Event()
         self._refresh   = threading.Event()
+        self._api_error = None
 
     def _fetch(self):
+        # The endpoint result goes through the usage file too, so a failed call
+        # falls back to the newest known values from either source.
+        try:
+            save_usage(fetch_api_usage())
+            self._api_error = None
+        except Exception as e:
+            self._api_error = str(e)
         try:
             data = read_usage()
         except Exception as e:
@@ -606,13 +653,16 @@ class ClaudeUsageTray:
 
         self.icon.icon = make_icon(sp, error=err)
 
+        api = f"\nAPI: {self._api_error}" if self._api_error else ""
         if err:
-            self.icon.title = f"Claude Usage — {self.s['last_error']}"
+            title = f"Claude Usage — {self.s['last_error']}{api}"
         else:
             ts = (self.s.get("last_fetched") or "—")[:16].replace("T", " ")
             rp = _reset_parts(self.s.get("session_reset_at"))
             rs = f"\nReset in {rp[0]}h {rp[1]:02d}min" if rp else ""
-            self.icon.title = f"Session: {sp if sp is not None else '?'}%{rs}\nStand (UTC): {ts}"
+            title = f"Session: {sp if sp is not None else '?'}%{rs}\nStand (UTC): {ts}{api}"
+        # Windows tooltips hold 127 characters; pystray raises on longer ones.
+        self.icon.title = title[:127]
 
         self._refresh_reset_icons()
 

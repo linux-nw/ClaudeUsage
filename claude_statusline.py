@@ -39,7 +39,7 @@ def _load_old():
         return {}
 
 
-def _save(data):
+def save_usage(data):
     # Atomic write, so the tray never reads a half-written file.
     fd, tmp = tempfile.mkstemp(dir=str(USAGE_FILE.parent), prefix=".claude_tray_usage.", suffix=".tmp")
     try:
@@ -51,6 +51,7 @@ def _save(data):
             os.unlink(tmp)
         except OSError:
             pass
+        raise
 
 
 def main():
@@ -78,7 +79,7 @@ def main():
             data["weekly_pct"] = wp
             data["weekly_reset_at"] = _iso(week.get("resets_at"))
         data["updated_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
-        _save(data)
+        save_usage(data)
 
     parts = []
     if sp is not None:
